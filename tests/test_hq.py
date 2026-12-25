@@ -652,6 +652,14 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(error.exception.code, 403)
         error.exception.close()
 
+    def test_a_feed_that_is_down_says_so_about_once_a_second(self):
+        with patch("hq.server.STALE", -1), self.request("/api/events", headers={"X-HQ-Token": self.server.token}) as response:
+            started, pings = time.monotonic(), 0
+            while time.monotonic() - started < 1.5:
+                pings += response.readline() == b'data: {"healthy":false}\n'
+        self.assertGreaterEqual(pings, 1)
+        self.assertLess(pings, 5)
+
     def test_local_fonts_are_served_as_bytes_and_paths_stay_allowlisted(self):
         for name in ("inter", "outfit", "instrument-serif"):
             with self.request(f"/{name}-latin.woff2") as response:

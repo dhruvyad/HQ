@@ -259,6 +259,22 @@ class QuietTests(unittest.TestCase):
         version, _ = feed.wait(feed.version, timeout=2)
         self.assertTrue(any(s["id"] == "claude-code:new" for s in json.loads(feed.payload)["sessions"]))
 
+    def test_a_slow_rebuild_counts_as_an_answer_when_it_ends(self):
+        feed = StateFeed(self.store)
+        self.addCleanup(feed.close)
+        ended = []
+
+        def slow():
+            time.sleep(0.8)
+            ended.append(time.monotonic())
+        with patch.object(feed, "publish", side_effect=slow):
+            Store(self.store.path).register("claude-code:new", "New", "claude-code")
+            deadline = time.monotonic() + 5
+            while not ended and time.monotonic() < deadline:
+                time.sleep(0.01)
+            time.sleep(0.1)
+            self.assertGreaterEqual(feed.last_success, ended[0])
+
 
 class ActivityTimesTests(unittest.TestCase):
     """When a state began, and when an agent last ran, survive the every-second observations."""

@@ -1524,4 +1524,43 @@ assert.equal(run("pillTarget('codex')"), 'usage');
 assert.equal(run("cleanTabs({tabs: {usage: {tool: 'codex'}}}).tabs.usage.tool"), 'codex');
 assert.equal(run("cleanTabs({tabs: {usage: {tool: '<x>'}}}).tabs.usage.tool"), 'claude');
 
+// The live stream. A large inbox loads whole, however many pieces it comes in; the watchdog leaves
+// a connection alone while anything arrives, and a refresh always ends.
+(async () => {
+process.exitCode = 1; // until the end: a stream that stalls would otherwise end the run quietly, as a pass
+const streamed = {live: null, aborted: 0, asked: []};
+const big = {...context.queue, instance: 'server-big', revision: 1,
+  items: [...context.queue.items, item({id: 'big', title: 'Big', detail: 'x'.repeat(9 * 1024 * 1024)})]};
+const bytes = new TextEncoder().encode(`event: state\ndata: ${JSON.stringify(big)}\n\n`), pieces = [];
+for (let at = 0; at < bytes.length; at += 1024 * 1024) pieces.push(bytes.slice(at, at + 1024 * 1024));
+let drained;
+const allRead = new Promise((resolve) => {drained = resolve;});
+Object.assign(context, {TextDecoder, AbortController, AbortSignal, setTimeout: () => 0,
+  fetch(url, options) {
+    streamed.asked.push({url, signal: options.signal});
+    if (url === '/api/state') return new Promise(() => {}); // a refresh that never answers
+    options.signal.addEventListener('abort', () => {streamed.aborted += 1;});
+    return Promise.resolve({ok: true, status: 200, body: {getReader: () => ({read() {
+      if (pieces.length) return Promise.resolve({value: pieces.shift(), done: false});
+      drained();
+      return new Promise(() => {});
+    }})}});
+  }});
+run('setLive(false); watchState()');
+await allRead;
+assert.equal(run('liveHealthy'), true);
+assert.ok(run("state.items.some((i) => i.id === 'big')"));
+assert.equal(streamed.aborted, 0);
+// No whole snapshot for a while, but pieces still arriving: say so, and let it finish.
+run('lastLive = Date.now() - 60000; lastHeard = Date.now() - 1000; checkLive()');
+assert.equal(run('liveHealthy'), false);
+assert.equal(streamed.aborted, 0);
+assert.ok(!streamed.asked.some((a) => a.url === '/api/state'));
+// Nothing at all arriving: reconnect, with a refresh that gives up by itself.
+run('lastHeard = Date.now() - 60000; checkLive()');
+assert.equal(streamed.aborted, 1);
+assert.ok(streamed.asked.find((a) => a.url === '/api/state').signal instanceof AbortSignal);
+
 console.log('UI lanes, grouping, conversation isolation, presence, stale-update, escaping, draft, floating panel and lab checks passed');
+process.exitCode = 0;
+})();
