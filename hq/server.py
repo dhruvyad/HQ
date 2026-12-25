@@ -20,7 +20,7 @@ from .store import Store, data_dir
 from .presence import ClaudePresence
 from .relay import RelaySync
 from .links import REFERENCE
-from .stream import StateFeed
+from .stream import STALE, StateFeed
 from .usage import SampleUsage, Usage, UsageWorker
 from .version import build
 
@@ -204,7 +204,7 @@ class Handler(BaseHTTPRequestHandler):
                 if panel:
                     items, opened = feed.opens_after(opened)
                     message = "".join(f"event: open\ndata: {json.dumps(item)}\n\n" for item in items)
-                healthy = time.monotonic() - feed.last_success < 3
+                healthy = time.monotonic() - feed.last_success < STALE
                 if healthy and version != previous:
                     message += f"event: state\ndata: {payload}\n\n"
                 elif not message:
@@ -212,6 +212,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(message.encode())
                 self.wfile.flush()
                 previous = version if healthy else -1
+                if not healthy:
+                    feed.stop.wait(1)  # with previous at -1 the next wait returns at once: don't spin
         except (OSError, TimeoutError):
             pass
         finally:

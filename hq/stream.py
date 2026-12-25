@@ -22,6 +22,9 @@ def signature(snapshot):
 # changes with time alone. Each rebuild is tens of milliseconds of CPU, so it is never on a timer.
 SPACING = 0.5
 REFRESH = 10
+# With no answer from the database for this long, clients are told the feed is down. A rebuild on a
+# Mac that is short of CPU can take several seconds, and that is slow, not down.
+STALE = 10
 
 
 class StateFeed:
@@ -78,7 +81,7 @@ class StateFeed:
                         version, last = current, now
                         due = now + self.quiet_for(db)
                     # The database answers: clients stay live without a rebuild every few seconds.
-                    self.last_success = now
+                    self.last_success = time.monotonic()
                 except (sqlite3.Error, OSError):
                     # Clients notice missing keepalives instead of retaining a false live state.
                     pass

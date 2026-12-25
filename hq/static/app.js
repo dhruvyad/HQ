@@ -42,7 +42,7 @@ const NEW_FOR = 24 * 3600;
 
 let token = document.querySelector('meta[name="hq-token"]').content;
 let state = {sessions: [], items: []}, model = null, snapshotSignature = '';
-let liveHealthy = false, lastLive = 0, streamController = null, loading = null, booted = false;
+let liveHealthy = false, lastLive = 0, lastHeard = 0, streamController = null, loading = null, booted = false;
 const seenInstances = new Set();
 const drafts = new Map();
 let search = '', doneLimit = 40, sheetOpen = false, openMove = null, showQuiet = false, showArchived = false;
@@ -1559,15 +1559,18 @@ function openItem(id) {
 }
 
 // Data
-async function api(path, body) {
-  const response = await fetch(`/api/${path}`, {method: body === undefined ? 'GET' : 'POST', headers: {'X-HQ-Token': token, 'Content-Type': 'application/json'}, body: body === undefined ? undefined : JSON.stringify(body)});
+async function api(path, body, signal) {
+  const response = await fetch(`/api/${path}`, {signal, method: body === undefined ? 'GET' : 'POST', headers: {'X-HQ-Token': token, 'Content-Type': 'application/json'}, body: body === undefined ? undefined : JSON.stringify(body)});
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'HQ could not save this change');
   return data;
 }
+// QUIET: this long with nothing arriving means the connection is dead. REFRESH_LIMIT: a refresh
+// that never ends must not block every later one.
+const QUIET = 5000, REFRESH_LIMIT = 20000;
 function refresh(force = false) {
   if (loading) return force ? loading.then(() => refresh(true)) : loading;
-  loading = api('state').then(applyState).catch(() => setLive(false)).finally(() => {loading = null;});
+  loading = api('state', undefined, AbortSignal.timeout(REFRESH_LIMIT)).then(applyState).catch(() => setLive(false)).finally(() => {loading = null;});
   return loading;
 }
 function setLive(healthy) {
@@ -1606,11 +1609,22 @@ async function renewToken() {
   if (!match) throw new Error('HQ token unavailable');
   token = match[1];
 }
+// Runs every second. A large inbox takes a moment to arrive, and stopping it only starts it over,
+// so reconnect when nothing has arrived for a while, not when no whole snapshot has.
+function checkLive() {
+  const now = Date.now();
+  if (now - lastLive <= QUIET) return;
+  setLive(false);
+  if (now - lastHeard <= QUIET) return;
+  streamController?.abort();
+  refresh();
+}
 async function watchState() {
   let delay = 300;
   while (true) {
     const controller = new AbortController();
     streamController = controller;
+    lastHeard = Date.now();
     try {
       // The pill says so, and HQ then sends it the item links clicked in agents' chats.
       const events = document.body.dataset.surface === 'float' ? '/api/events?surface=float' : '/api/events';
@@ -1622,8 +1636,9 @@ async function watchState() {
       while (true) {
         const {value, done} = await reader.read();
         if (done) throw new Error('HQ stream closed');
+        lastHeard = Date.now();
+        // No size limit: this is HQ's own server, and an inbox that outgrew one could never load.
         buffer += decoder.decode(value, {stream: true});
-        if (buffer.length > 8 * 1024 * 1024) throw new Error('HQ snapshot too large');
         let end;
         while ((end = buffer.indexOf('\n\n')) !== -1) {
           streamEvent(buffer.slice(0, end));
@@ -2047,7 +2062,7 @@ function boot() {
   render();
   refresh();
   watchState();
-  setInterval(() => {if (Date.now() - lastLive > 5000) {setLive(false); streamController?.abort(); refresh();}}, 1000);
+  setInterval(checkLive, 1000);
   setInterval(() => tickTimes(), 1000);
   document.addEventListener('visibilitychange', () => {if (!document.hidden) {streamController?.abort(); refresh();}});
   window.addEventListener('offline', () => {streamController?.abort(); setLive(false);});
